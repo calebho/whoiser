@@ -1,4 +1,5 @@
 import net from 'node:net'
+import http from 'node:http'
 import punycode from 'punycode'
 
 import type { DomainWhoisOptions, TldWhoisResponse, WhoisData } from './types.ts'
@@ -65,6 +66,40 @@ const misspelledWhoisServer = {
 	'WWW.GNAME.COM/WHOIS': 'whois.gname.com',
 }
 
+function createSocket(host: string, port: number): Promise<net.Socket> {
+	const proxyUrl = process.env['ALL_PROXY']
+
+	if (proxyUrl) {
+		return new Promise((resolve, reject) => {
+			const proxy = new URL(proxyUrl)
+			const req = http.request({
+				host: proxy.hostname,
+				port: parseInt(proxy.port) || 8080,
+				method: 'CONNECT',
+				path: `${host}:${port}`,
+			})
+			req.on('connect', (res, socket) => {
+				if (res.statusCode === 200) {
+					resolve(socket)
+				} else {
+					socket.destroy()
+					reject(new Error(`Proxy CONNECT to ${host}:${port} failed with HTTP ${res.statusCode}`))
+				}
+			})
+			req.on('error', reject)
+			req.end()
+		})
+	}
+
+	return new Promise((resolve, reject) => {
+		const socket = net.connect({ host, port }, () => {
+			socket.removeListener('error', reject)
+			resolve(socket)
+		})
+		socket.on('error', reject)
+	})
+}
+
 /**
  * Query a WHOIS server and return the result.
  * @param host WHOIS server hostname
@@ -72,11 +107,13 @@ const misspelledWhoisServer = {
  * @param timeout Timeout duration in milliseconds
  * @returns Result of the WHOIS query
  */
-export function whoisQuery(host: string, query: string, timeout: number = 5000): Promise<string> {
+export async function whoisQuery(host: string, query: string, timeout: number = 5000): Promise<string> {
+	const socket = await createSocket(host, 43)
+
 	return new Promise((resolve, reject) => {
 		let data = ''
-		const socket = net.connect({ host, port: 43 }, () => socket.write(query + '\r\n'))
 		socket.setTimeout(timeout)
+		socket.write(query + '\r\n')
 		socket.on('data', (chunk) => (data += chunk))
 		socket.on('close', () => resolve(data))
 		socket.on('timeout', () => socket.destroy(new Error('Timeout')))
